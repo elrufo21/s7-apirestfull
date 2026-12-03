@@ -13,6 +13,8 @@ import { FilesModule } from './files/files.module';
 import { SaleOrdersModule } from './sale-orders/sale-orders.module';
 import { UsersModule } from './users/users.module';
 import { ApisPeruModule } from './apisperu/apisperu.module';
+import { CpeDatabaseModule } from './cpe-database/cpe-database.module';
+import { CpeModule } from './cpe/cpe.module';
 
 const appEnv = process.env.APP_ENV ?? process.env.NODE_ENV;
 const envFilePath = appEnv ? [`.env.${appEnv}`, '.env'] : '.env';
@@ -37,6 +39,8 @@ const envFilePath = appEnv ? [`.env.${appEnv}`, '.env'] : '.env';
     FilesModule,
     SaleOrdersModule,
     UsersModule,
+    CpeDatabaseModule,
+    CpeModule,
   ],
 })
 export class AppModule {}
