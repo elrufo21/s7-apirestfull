@@ -11,8 +11,9 @@ async function bootstrap(): Promise<void> {
     bodyParser: false,
   });
 
-  // Publica los archivos guardados en /app/storage
-  app.useStaticAssets(join(process.cwd(), 'storage'), {
+  // Publica los archivos guardados en STORAGE_PATH o /app/storage
+  const storagePath = process.env.STORAGE_PATH || join(process.cwd(), 'storage');
+  app.useStaticAssets(storagePath, {
     prefix: '/storage/',
   });
 

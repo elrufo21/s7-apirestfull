@@ -161,7 +161,7 @@ export class CpeService {
         dto.ruc.trim(),
         dto.razonSocial.trim(),
         (dto.nombreComercial || dto.razonSocial).trim(),
-        dto.address.ubigeo?.trim() || null,
+        (dto.address.ubigeo || dto.address.ubigueo)?.trim() || null,
         dto.address.departamento?.trim() || null,
         dto.address.provincia?.trim() || null,
         dto.address.distrito?.trim() || null,
@@ -195,7 +195,8 @@ export class CpeService {
     return { success: true, issuers: rows };
   }
 
-  async emitDocument(clientId: number, dto: EmitCpeDto) {
+  async emitDocument(clientId: number, rawInput: EmitCpeDto | Record<string, any>) {
+    const dto = this.normalizeToEmitDto(rawInput || {});
     const { emisor, issuerId } = await this.resolveEmisor(clientId, dto);
     const environment: 'beta' | 'production' = emisor.testEnv ? 'beta' : 'production';
     const docData = this.buildDocumentData(emisor, dto);
@@ -460,6 +461,196 @@ export class CpeService {
     return { success: true, documents: rows };
   }
 
+  /**
+   * Normaliza un payload en nomenclatura S7 (account_move + move_lines + partner + company)
+   * o en nomenclatura estructurada (company + client + document + details) a EmitCpeDto.
+   */
+  private normalizeToEmitDto(raw: Record<string, any>): EmitCpeDto {
+    // Si ya viene en formato estructurado con document + details
+    if (raw.document && Array.isArray(raw.details)) {
+      return raw as EmitCpeDto;
+    }
+
+    // Formato S7 (account_move)
+    const ruc = String(
+      raw.ruc || raw.company?.ruc || raw.company_vat || raw.emisor?.ruc || '',
+    ).trim();
+
+    const envRaw =
+      raw.environment ||
+      (raw.testEnv !== undefined ? (raw.testEnv ? 'beta' : 'production') : undefined);
+
+    const company =
+      raw.company ||
+      (ruc && (raw.company_name || raw.emisor?.razonSocial)
+        ? {
+            ruc,
+            razonSocial: String(raw.company_name || raw.emisor?.razonSocial || '').trim(),
+            nombreComercial: String(
+              raw.company_name || raw.emisor?.nombreComercial || raw.emisor?.razonSocial || '',
+            ).trim(),
+            address: {
+              direccion: String(
+                raw.company_address || raw.emisor?.direccion || 'PERU',
+              ).trim(),
+              codigoPais: 'PE',
+            },
+          }
+        : undefined);
+
+    const credentials =
+      raw.credentials ||
+      (raw.emisor?.usuario_emisor &&
+      raw.emisor?.clave_emisor &&
+      raw.emisor?.certificadoBase64 &&
+      raw.emisor?.certPassword
+        ? {
+            solUser: String(raw.emisor.usuario_emisor).trim(),
+            solPassword: String(raw.emisor.clave_emisor).trim(),
+            certificateBase64: String(raw.emisor.certificadoBase64).trim(),
+            certificatePassword: String(raw.emisor.certPassword).trim(),
+          }
+        : undefined);
+
+    // Tipo de documento (01, 03, 07, 08)
+    let tipoDoc: '01' | '03' | '07' | '08' = '01';
+    const rawDocCode = String(raw.tipoDoc || raw.document_type_code || '').trim();
+    if (rawDocCode === '01' || rawDocCode === '03' || rawDocCode === '07' || rawDocCode === '08') {
+      tipoDoc = rawDocCode;
+    } else if (raw.move_type === 'out_refund') {
+      tipoDoc = '07';
+    } else if (String(raw.serie || '').trim().toUpperCase().startsWith('B')) {
+      tipoDoc = '03';
+    }
+
+    // Serie y correlativo desde S7 (serie, correlative, document_number, name)
+    const rawDocStr = String(raw.document_number || raw.name || '').trim();
+    const docMatch = rawDocStr.match(/(?:^|\s)([A-Z0-9]{4})[\/-](\d{1,8})$/i);
+    const serie = String(raw.serie || docMatch?.[1] || '').trim().toUpperCase();
+    const correlativo = String(
+      raw.correlativo || raw.correlative || docMatch?.[2] || '',
+    ).trim();
+
+    if (!serie || !correlativo) {
+      throw new BadRequestException(
+        'Falta serie o correlativo (serie/correlative/document_number) en el payload de account_move.',
+      );
+    }
+
+    const c51Match = String(raw.c51_name || raw.edi_c51_description || '').match(/\[(\d{4})\]/)?.[1];
+    const tipoOperacion = String(raw.tipoOperacion || c51Match || '0101').trim();
+
+    const ptName = String(raw.payment_term_name || '').toLowerCase();
+    const isCredito = ptName.includes('credito') || ptName.includes('crédito') || ptName.includes('credit');
+    const formaPago = raw.formaPago || {
+      moneda: String(raw.currency_name || 'PEN').trim().toUpperCase(),
+      tipo: isCredito ? ('Credito' as const) : ('Contado' as const),
+      ...(isCredito ? { monto: Number(raw.amount_to_be_paid ?? raw.amount_withtaxed ?? 0) } : {}),
+    };
+
+    // Cliente desde S7 (client o partner_*)
+    const partnerDoc = String(raw.partner_vat || raw.partner_document_number || '').trim() || '-';
+    const partnerDigits = partnerDoc.replace(/\D/g, '');
+    const partnerDocType = String(
+      raw.identification_type_code ||
+        (partnerDigits.length === 11 ? '6' : partnerDigits.length === 8 ? '1' : '0'),
+    ).trim();
+
+    const client = raw.client || {
+      tipoDoc: partnerDocType,
+      numDoc: partnerDoc,
+      rznSocial: String(raw.partner_name || '').trim(),
+      ...(raw.partner_address
+        ? { address: { direccion: String(raw.partner_address).trim(), codigoPais: 'PE' } }
+        : {}),
+    };
+
+    // Líneas desde S7 (details o move_lines)
+    const rawLines = Array.isArray(raw.details)
+      ? raw.details
+      : Array.isArray(raw.move_lines)
+        ? raw.move_lines.filter((l: any) => !l.type || l.type === 'L')
+        : [];
+
+    if (!rawLines.length) {
+      throw new BadRequestException('El comprobante no tiene líneas (details o move_lines).');
+    }
+
+    const details = Array.isArray(raw.details)
+      ? raw.details
+      : rawLines.map((line: any) => {
+          const qty = Math.max(0.0001, Number(line.quantity || 1));
+          const valorVenta = round2(line.amount_untaxed_total ?? line.amount_untaxed ?? 0);
+          const igv = round2(line.amount_tax_total ?? line.amount_tax ?? 0);
+          const totalWithTax = round2(
+            line.amount_withtaxed_total ?? line.amount_withtaxed ?? valorVenta + igv,
+          );
+          const firstTax = Array.isArray(line.move_lines_taxes) ? line.move_lines_taxes[0] : null;
+          const pct = Number(firstTax?.percentage ?? (igv > 0 ? 18 : 0));
+          const tipAfe = String(
+            firstTax?.c7_code || (igv > 0 ? '10' : '30'),
+          ).trim();
+
+          return {
+            codProducto: line.product_id ? String(line.product_id) : undefined,
+            unidad: String(line.uom_code || 'NIU').trim().toUpperCase(),
+            descripcion: String(line.label || line.name || 'ITEM').trim(),
+            cantidad: qty,
+            mtoValorUnitario: round4(valorVenta / qty),
+            mtoValorVenta: valorVenta,
+            mtoBaseIgv: valorVenta,
+            porcentajeIgv: pct,
+            igv,
+            tipAfeIgv: tipAfe,
+            mtoPrecioUnitario: round4(totalWithTax / qty),
+          };
+        });
+
+    const reference =
+      tipoDoc === '07' || tipoDoc === '08'
+        ? raw.reference ||
+          (raw.parent_name
+            ? {
+                tipDocAfectado: (String(raw.parent_name).trim().toUpperCase().startsWith('B')
+                  ? '03'
+                  : '01') as '01' | '03',
+                numDocAfectado: String(raw.parent_name).trim(),
+                codMotivo: String(raw.codMotivo || '01').trim(),
+                desMotivo: String(
+                  raw.edi_cancel_reason || raw.edi_refund_reason_description || 'ANULACION DE LA OPERACION',
+                ).trim(),
+              }
+            : undefined)
+        : undefined;
+
+    return {
+      ...(ruc ? { ruc } : {}),
+      ...(envRaw ? { environment: envRaw as 'beta' | 'production' } : {}),
+      ...(credentials ? { credentials } : {}),
+      ...(company ? { company } : {}),
+      client,
+      document: {
+        tipoDoc,
+        tipoOperacion,
+        serie,
+        correlativo,
+        fechaEmision: raw.date ? String(raw.date) : undefined,
+        fecVencimiento: raw.date_due ? String(raw.date_due) : undefined,
+        tipoMoneda: String(raw.currency_name || 'PEN').trim().toUpperCase(),
+        formaPago,
+        ...(reference ? { reference } : {}),
+      },
+      details,
+      ...(Array.isArray(raw.legends) ? { legends: raw.legends } : {}),
+      mtoImpVenta:
+        raw.mtoImpVenta !== undefined
+          ? Number(raw.mtoImpVenta)
+          : raw.amount_withtaxed !== undefined
+            ? Number(raw.amount_withtaxed)
+            : undefined,
+    };
+  }
+
   private async resolveEmisor(
     clientId: number,
     dto: EmitCpeDto,
@@ -482,7 +673,7 @@ export class CpeService {
           razonSocial: dto.company.razonSocial.trim(),
           nombreComercial: (dto.company.nombreComercial || dto.company.razonSocial).trim(),
           address: {
-            ubigeo: dto.company.address.ubigeo?.trim() || undefined,
+            ubigeo: (dto.company.address.ubigeo || dto.company.address.ubigueo)?.trim() || undefined,
             addressTypeCode: dto.company.address.codLocal?.trim() || '0000',
             cityName: dto.company.address.provincia?.trim() || undefined,
             countrySubentity: dto.company.address.departamento?.trim() || undefined,
@@ -699,7 +890,7 @@ export class CpeService {
         address: dto.client.address?.direccion
           ? {
               line: dto.client.address.direccion.trim(),
-              ubigeo: dto.client.address.ubigeo?.trim() || undefined,
+              ubigeo: (dto.client.address.ubigeo || dto.client.address.ubigueo)?.trim() || undefined,
               cityName: dto.client.address.provincia?.trim() || undefined,
               countrySubentity: dto.client.address.departamento?.trim() || undefined,
               district: dto.client.address.distrito?.trim() || undefined,

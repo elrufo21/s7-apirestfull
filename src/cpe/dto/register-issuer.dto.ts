@@ -15,6 +15,10 @@ export class CpeAddressDto {
 
   @IsOptional()
   @IsString()
+  ubigueo?: string;
+
+  @IsOptional()
+  @IsString()
   departamento?: string;
 
   @IsOptional()

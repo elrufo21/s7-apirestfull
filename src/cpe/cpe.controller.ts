@@ -18,7 +18,6 @@ import {
 import { CpeService } from './cpe.service';
 import { CreateApiClientDto } from './dto/create-api-client.dto';
 import { RegisterIssuerDto } from './dto/register-issuer.dto';
-import { EmitCpeDto } from './dto/emit-cpe.dto';
 
 @Controller('cpe')
 export class CpeController {
@@ -48,18 +47,18 @@ export class CpeController {
     return this.cpeService.listIssuers(req.cpeClient.clientId);
   }
 
-  /** Emitir comprobante electrónico (01, 03, 07, 08) usando el estándar JSON */
+  /** Emitir comprobante electrónico (01, 03, 07, 08) con nomenclatura S7 (account_move) o estándar */
   @Post('emit')
   @UseGuards(CpeAuthGuard)
   async emit(
-    @Body() dto: EmitCpeDto,
+    @Body() body: Record<string, any>,
     @Req() req: CpeAuthenticatedRequest,
     @Res() res: Response,
   ) {
     try {
       const result = await this.cpeService.emitDocument(
         req.cpeClient.clientId,
-        dto,
+        body,
       );
       return res.status(200).json(result);
     } catch (error: any) {

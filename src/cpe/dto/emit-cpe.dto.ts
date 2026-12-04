@@ -56,6 +56,10 @@ export class CpeClientAddressDto {
 
   @IsOptional()
   @IsString()
+  ubigueo?: string;
+
+  @IsOptional()
+  @IsString()
   departamento?: string;
 
   @IsOptional()
@@ -105,6 +109,10 @@ export class CpeCuotaDto {
 }
 
 export class CpeFormaPagoDto {
+  @IsOptional()
+  @IsString()
+  moneda?: string;
+
   @IsIn(['Contado', 'Credito'])
   tipo!: 'Contado' | 'Credito';
 
